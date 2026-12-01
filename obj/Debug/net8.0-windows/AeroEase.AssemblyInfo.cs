@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("AeroEase")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+81e342d84830f4552de4443e2ba701d1692ef302")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+877f9e219fd3afc6e0deada2fc59f6fcc09a0888")]
 [assembly: System.Reflection.AssemblyProductAttribute("AeroEase")]
 [assembly: System.Reflection.AssemblyTitleAttribute("AeroEase")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]
