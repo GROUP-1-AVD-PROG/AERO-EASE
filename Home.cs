@@ -17,14 +17,18 @@ namespace AeroEase
         private readonly Color BorderLight = Color.FromArgb(226, 232, 240);
 
         private Panel mainScrollPanel;
+        private FlowLayoutPanel contentStack;
         private Panel destinationsSection;
         private Panel servicesSection;
         private Image heroImage;
         private string currentUser;
 
-        public Home() : this(null)
-        {
-        }
+        private Timer scrollTimer;
+        private double targetScrollY;
+        private double currentScrollY;
+        private bool programmaticScroll;
+
+        public Home() : this(null) { }
 
         public Home(string loggedInUser)
         {
@@ -32,6 +36,13 @@ namespace AeroEase
             InitializeComponent();
             SetupForm();
             BuildUI();
+            SetupSmoothScroll();
+        }
+
+        private static void SetDoubleBuffered(Control ctrl)
+        {
+            typeof(Control).GetProperty("DoubleBuffered", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                ?.SetValue(ctrl, true, null);
         }
 
         private void SetupForm()
@@ -46,6 +57,12 @@ namespace AeroEase
 
             FormClosed += (s, e) =>
             {
+                if (scrollTimer != null)
+                {
+                    scrollTimer.Stop();
+                    scrollTimer.Dispose();
+                    scrollTimer = null;
+                }
                 if (heroImage != null)
                 {
                     heroImage.Dispose();
@@ -54,10 +71,76 @@ namespace AeroEase
             };
         }
 
+        private void SetupSmoothScroll()
+        {
+            scrollTimer = new Timer { Interval = 15 };
+            scrollTimer.Tick += (s, e) =>
+            {
+                if (mainScrollPanel == null || contentStack == null)
+                {
+                    scrollTimer.Stop();
+                    return;
+                }
+
+                int maxScroll = Math.Max(0, contentStack.Height - mainScrollPanel.ClientSize.Height);
+                if (targetScrollY < 0) targetScrollY = 0;
+                if (targetScrollY > maxScroll) targetScrollY = maxScroll;
+
+                double diff = targetScrollY - currentScrollY;
+                if (Math.Abs(diff) < 0.8)
+                {
+                    currentScrollY = targetScrollY;
+                    ApplyScrollPosition((int)Math.Round(currentScrollY));
+                    scrollTimer.Stop();
+                    return;
+                }
+
+                currentScrollY += diff * 0.22;
+                ApplyScrollPosition((int)Math.Round(currentScrollY));
+            };
+
+            AttachWheelHook(mainScrollPanel);
+        }
+
+        private void AttachWheelHook(Control root)
+        {
+            root.MouseWheel += OnSmoothMouseWheel;
+            foreach (Control child in root.Controls)
+                AttachWheelHook(child);
+        }
+
+        private void OnSmoothMouseWheel(object sender, MouseEventArgs e)
+        {
+            if (mainScrollPanel == null || contentStack == null) return;
+            if (!(e is HandledMouseEventArgs hme)) return;
+
+            hme.Handled = true;
+            int maxScroll = Math.Max(0, contentStack.Height - mainScrollPanel.ClientSize.Height);
+            if (maxScroll <= 0) return;
+
+            if (!scrollTimer.Enabled)
+                currentScrollY = -mainScrollPanel.AutoScrollPosition.Y;
+
+            double deltaSteps = e.Delta / 120.0;
+            targetScrollY -= deltaSteps * SystemInformation.MouseWheelScrollLines * 28.0;
+            if (targetScrollY < 0) targetScrollY = 0;
+            if (targetScrollY > maxScroll) targetScrollY = maxScroll;
+
+            if (!scrollTimer.Enabled)
+                scrollTimer.Start();
+        }
+
+        private void ApplyScrollPosition(int y)
+        {
+            if (mainScrollPanel == null) return;
+            programmaticScroll = true;
+            mainScrollPanel.AutoScrollPosition = new Point(0, Math.Max(0, y));
+            programmaticScroll = false;
+        }
+
         private void BuildUI()
         {
             Controls.Clear();
-
             heroImage = LoadImageFile(@"image\bg.png");
 
             Panel navBar = CreateNavBar();
@@ -69,12 +152,21 @@ namespace AeroEase
                 AutoScroll = true,
                 BackColor = BgLight
             };
+            SetDoubleBuffered(mainScrollPanel);
+            mainScrollPanel.Scroll += (s, e) =>
+            {
+                if (!programmaticScroll && e.ScrollOrientation == ScrollOrientation.VerticalScroll)
+                {
+                    currentScrollY = e.NewValue;
+                    targetScrollY = e.NewValue;
+                }
+            };
             Controls.Add(mainScrollPanel);
             mainScrollPanel.BringToFront();
 
             int initialWidth = mainScrollPanel.ClientSize.Width > 0 ? mainScrollPanel.ClientSize.Width : ClientSize.Width;
 
-            FlowLayoutPanel contentStack = new FlowLayoutPanel
+            contentStack = new FlowLayoutPanel
             {
                 FlowDirection = FlowDirection.TopDown,
                 WrapContents = false,
@@ -84,6 +176,7 @@ namespace AeroEase
                 Width = initialWidth,
                 BackColor = BgLight
             };
+            SetDoubleBuffered(contentStack);
 
             Panel heroSection = CreateHeroSection(initialWidth);
             destinationsSection = CreateDestinationsSection(initialWidth);
@@ -93,35 +186,85 @@ namespace AeroEase
             Panel ctaSection = CreateCtaSection(initialWidth);
             Panel footerSection = CreateFooterSection(initialWidth);
 
+            var sections = new[] { heroSection, destinationsSection, servicesSection, perksSection, travelInfoSection, ctaSection, footerSection };
+            foreach (var sec in sections) SetDoubleBuffered(sec);
+
             void SyncSectionWidths()
             {
                 int w = mainScrollPanel.ClientSize.Width > 0 ? mainScrollPanel.ClientSize.Width : ClientSize.Width;
+                if (w <= 0 || contentStack.Width == w) return;
+                contentStack.SuspendLayout();
                 contentStack.Width = w;
-                heroSection.Width = w;
-                destinationsSection.Width = w;
-                servicesSection.Width = w;
-                perksSection.Width = w;
-                travelInfoSection.Width = w;
-                ctaSection.Width = w;
-                footerSection.Width = w;
+                foreach (var sec in sections) sec.Width = w;
+                contentStack.ResumeLayout(true);
                 heroSection.Invalidate();
             }
 
             mainScrollPanel.Resize += (s, e) => SyncSectionWidths();
             Shown += (s, e) => SyncSectionWidths();
 
-            contentStack.Controls.AddRange(new Control[]
-            {
-                heroSection,
-                destinationsSection,
-                servicesSection,
-                perksSection,
-                travelInfoSection,
-                ctaSection,
-                footerSection
-            });
-
+            contentStack.Controls.AddRange(sections);
             mainScrollPanel.Controls.Add(contentStack);
+        }
+
+        private void NavigateToForm(Form form)
+        {
+            form.FormClosed += (sender2, args) => Close();
+            form.Show();
+            Hide();
+        }
+
+        private void ScrollToSection(Panel target)
+        {
+            if (mainScrollPanel == null || contentStack == null) return;
+            mainScrollPanel.Visible = true;
+
+            int desiredY = 0;
+            if (target != null)
+            {
+                int y = 0;
+                foreach (Control c in contentStack.Controls)
+                {
+                    if (c == target) break;
+                    y += c.Height + c.Margin.Vertical;
+                }
+                desiredY = y;
+            }
+
+            int maxScroll = Math.Max(0, contentStack.Height - mainScrollPanel.ClientSize.Height);
+            targetScrollY = Math.Max(0, Math.Min(desiredY, maxScroll));
+            currentScrollY = -mainScrollPanel.AutoScrollPosition.Y;
+            if (scrollTimer != null && !scrollTimer.Enabled)
+                scrollTimer.Start();
+        }
+
+        private Label MakeLabel(string text, float size, FontStyle style, Color foreColor, Point loc, Color? backColor = null)
+        {
+            return new Label
+            {
+                Text = text,
+                Font = new Font("Segoe UI", size, style),
+                ForeColor = foreColor,
+                BackColor = backColor ?? Color.Transparent,
+                AutoSize = true,
+                Location = loc
+            };
+        }
+
+        private TableLayoutPanel MakeGrid(int cols, int rows, Point loc, Size size, float colPct, float rowPct)
+        {
+            TableLayoutPanel grid = new TableLayoutPanel
+            {
+                ColumnCount = cols,
+                RowCount = rows,
+                Location = loc,
+                Size = size,
+                BackColor = Color.Transparent
+            };
+            SetDoubleBuffered(grid);
+            for (int c = 0; c < cols; c++) grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, colPct));
+            for (int r = 0; r < rows; r++) grid.RowStyles.Add(new RowStyle(SizeType.Percent, rowPct));
+            return grid;
         }
 
         private Panel CreateNavBar()
@@ -133,13 +276,12 @@ namespace AeroEase
                 BackColor = SurfaceWhite,
                 Padding = new Padding(48, 0, 48, 0)
             };
+            SetDoubleBuffered(nav);
 
             nav.Paint += (s, e) =>
             {
                 using (Pen border = new Pen(BorderLight, 1F))
-                {
                     e.Graphics.DrawLine(border, 0, nav.Height - 1, nav.Width, nav.Height - 1);
-                }
             };
 
             Label logoBadge = new Label
@@ -154,35 +296,17 @@ namespace AeroEase
             };
             MakeRounded(logoBadge, 10);
 
-            Label brandName = new Label
-            {
-                Text = "AeroEase",
-                Font = new Font("Segoe UI", 16F, FontStyle.Bold),
-                ForeColor = TextDark,
-                AutoSize = true,
-                Location = new Point(98, 14)
-            };
-
-            Label brandTagline = new Label
-            {
-                Text = "Every Flight, A Better Experience",
-                Font = new Font("Segoe UI", 9F, FontStyle.Regular),
-                ForeColor = TextMuted,
-                AutoSize = true,
-                Location = new Point(99, 47)
-            };
+            Label brandName = MakeLabel("AeroEase", 16F, FontStyle.Bold, TextDark, new Point(98, 14), SurfaceWhite);
+            Label brandTagline = MakeLabel("Every Flight, A Better Experience", 9F, FontStyle.Regular, TextMuted, new Point(99, 47), SurfaceWhite);
 
             LinkLabel lnkHome = CreateNavLink("Home");
             LinkLabel lnkDestinations = CreateNavLink("Destinations");
             LinkLabel lnkServices = CreateNavLink("Services");
 
-            Label lblAuthStatus = new Label
-            {
-                Text = string.IsNullOrWhiteSpace(currentUser) ? "" : $"Hi, {currentUser}",
-                Font = new Font("Segoe UI", 9F, FontStyle.Bold),
-                ForeColor = AccentGold,
-                AutoSize = true
-            };
+            Label lblAuthStatus = MakeLabel(
+                string.IsNullOrWhiteSpace(currentUser) ? "" : $"Hi, {currentUser}",
+                9F, FontStyle.Bold, AccentGold, Point.Empty, SurfaceWhite
+            );
 
             Button btnLogin = new Button
             {
@@ -211,58 +335,19 @@ namespace AeroEase
             btnRegister.FlatAppearance.BorderSize = 0;
             MakeRounded(btnRegister, 8);
 
-            btnLogin.Click += (s, e) =>
-            {
-                Login loginForm = new Login();
-                loginForm.FormClosed += (sender2, args) => Close();
-                loginForm.Show();
-                Hide();
-            };
+            btnLogin.Click += (s, e) => NavigateToForm(new Login());
+            btnRegister.Click += (s, e) => NavigateToForm(new Register());
 
-            btnRegister.Click += (s, e) =>
-            {
-                Register registerForm = new Register();
-                registerForm.FormClosed += (sender2, args) => Close();
-                registerForm.Show();
-                Hide();
-            };
-
-            lnkHome.Click += (s, e) =>
-            {
-                if (mainScrollPanel != null)
-                {
-                    mainScrollPanel.Visible = true;
-                    mainScrollPanel.AutoScrollPosition = new Point(0, 0);
-                }
-            };
-
-            lnkDestinations.Click += (s, e) =>
-            {
-                if (mainScrollPanel != null && destinationsSection != null)
-                {
-                    mainScrollPanel.Visible = true;
-                    mainScrollPanel.ScrollControlIntoView(destinationsSection);
-                }
-            };
-
-            lnkServices.Click += (s, e) =>
-            {
-                if (mainScrollPanel != null && servicesSection != null)
-                {
-                    mainScrollPanel.Visible = true;
-                    mainScrollPanel.ScrollControlIntoView(servicesSection);
-                }
-            };
+            lnkHome.Click += (s, e) => ScrollToSection(null);
+            lnkDestinations.Click += (s, e) => ScrollToSection(destinationsSection);
+            lnkServices.Click += (s, e) => ScrollToSection(servicesSection);
 
             void LayoutNavItems()
             {
                 int rightX = nav.Width - 48;
                 btnRegister.Location = new Point(rightX - btnRegister.Width, 19);
                 btnLogin.Location = new Point(btnRegister.Left - btnLogin.Width - 10, 19);
-                lblAuthStatus.Location = new Point(
-                    Math.Max(240, btnLogin.Left - lblAuthStatus.PreferredWidth - 16),
-                    28
-                );
+                lblAuthStatus.Location = new Point(Math.Max(240, btnLogin.Left - lblAuthStatus.PreferredWidth - 16), 28);
 
                 int centerX = nav.Width / 2;
                 lnkHome.Location = new Point(centerX - 125, 27);
@@ -278,7 +363,6 @@ namespace AeroEase
                 lblAuthStatus, btnLogin, btnRegister
             });
             LayoutNavItems();
-
             return nav;
         }
 
@@ -295,10 +379,8 @@ namespace AeroEase
                 VisitedLinkColor = TextDark,
                 Cursor = Cursors.Hand
             };
-
             link.MouseEnter += (s, e) => link.LinkColor = AccentGold;
             link.MouseLeave += (s, e) => link.LinkColor = TextDark;
-
             return link;
         }
 
@@ -307,11 +389,7 @@ namespace AeroEase
             if (imageSize.Width <= 0 || imageSize.Height <= 0 || targetRect.Width <= 0 || targetRect.Height <= 0)
                 return targetRect;
 
-            float scale = Math.Max(
-                (float)targetRect.Width / imageSize.Width,
-                (float)targetRect.Height / imageSize.Height
-            );
-
+            float scale = Math.Max((float)targetRect.Width / imageSize.Width, (float)targetRect.Height / imageSize.Height);
             int drawWidth = (int)Math.Ceiling(imageSize.Width * scale);
             int drawHeight = (int)Math.Ceiling(imageSize.Height * scale);
             int drawX = targetRect.X + (targetRect.Width - drawWidth) / 2;
@@ -322,13 +400,7 @@ namespace AeroEase
 
         private Panel CreateHeroSection(int width)
         {
-            Panel hero = new Panel
-            {
-                Width = width,
-                Height = 500,
-                Margin = new Padding(0),
-                BackColor = NavyDark
-            };
+            Panel hero = new Panel { Width = width, Height = 500, Margin = new Padding(0), BackColor = NavyDark };
 
             hero.Paint += (s, e) =>
             {
@@ -337,60 +409,25 @@ namespace AeroEase
 
                 if (heroImage != null)
                 {
-                    Rectangle coverRect = GetCoverRectangle(heroImage.Size, hero.ClientRectangle);
-                    e.Graphics.DrawImage(heroImage, coverRect);
-
+                    e.Graphics.DrawImage(heroImage, GetCoverRectangle(heroImage.Size, hero.ClientRectangle));
                     using (LinearGradientBrush overlay = new LinearGradientBrush(
-                        hero.ClientRectangle,
-                        Color.FromArgb(215, 15, 23, 42),
-                        Color.FromArgb(110, 15, 35, 75),
-                        LinearGradientMode.Horizontal))
-                    {
+                        hero.ClientRectangle, Color.FromArgb(215, 15, 23, 42), Color.FromArgb(110, 15, 35, 75), LinearGradientMode.Horizontal))
                         e.Graphics.FillRectangle(overlay, hero.ClientRectangle);
-                    }
                 }
                 else
                 {
                     using (LinearGradientBrush brush = new LinearGradientBrush(
-                        hero.ClientRectangle,
-                        NavyDark,
-                        Color.FromArgb(51, 92, 138),
-                        LinearGradientMode.Horizontal))
-                    {
+                        hero.ClientRectangle, NavyDark, Color.FromArgb(51, 92, 138), LinearGradientMode.Horizontal))
                         e.Graphics.FillRectangle(brush, hero.ClientRectangle);
-                    }
                 }
             };
 
-            Label eyebrow = new Label
-            {
-                Text = "A BETTER WAY TO TRAVEL",
-                Font = new Font("Segoe UI", 9.5F, FontStyle.Bold),
-                ForeColor = Color.FromArgb(250, 204, 21),
-                AutoSize = true,
-                Location = new Point(90, 98),
-                BackColor = Color.Transparent
-            };
-
-            Label headline = new Label
-            {
-                Text = "Discover the world.\r\nTravel with ease.",
-                Font = new Font("Segoe UI", 36F, FontStyle.Bold),
-                ForeColor = SurfaceWhite,
-                AutoSize = true,
-                Location = new Point(88, 130),
-                BackColor = Color.Transparent
-            };
-
-            Label subcopy = new Label
-            {
-                Text = "Search flights, reserve your preferred seat, manage your booking,\r\nand explore top destinations effortlessly with AeroEase.",
-                Font = new Font("Segoe UI", 10.5F, FontStyle.Regular),
-                ForeColor = Color.FromArgb(226, 232, 240),
-                AutoSize = true,
-                Location = new Point(90, 260),
-                BackColor = Color.Transparent
-            };
+            Label eyebrow = MakeLabel("A BETTER WAY TO TRAVEL", 9.5F, FontStyle.Bold, Color.FromArgb(250, 204, 21), new Point(90, 98));
+            Label headline = MakeLabel("Discover the world.\r\nTravel with ease.", 36F, FontStyle.Bold, SurfaceWhite, new Point(88, 130));
+            Label subcopy = MakeLabel(
+                "Search flights, reserve your preferred seat, manage your booking,\r\nand explore top destinations effortlessly with AeroEase.",
+                10.5F, FontStyle.Regular, Color.FromArgb(226, 232, 240), new Point(90, 260)
+            );
 
             Button btnPrimary = new Button
             {
@@ -405,11 +442,7 @@ namespace AeroEase
             };
             btnPrimary.FlatAppearance.BorderSize = 0;
             MakeRounded(btnPrimary, 8);
-            btnPrimary.Click += (s, e) =>
-            {
-                if (destinationsSection != null)
-                    mainScrollPanel.ScrollControlIntoView(destinationsSection);
-            };
+            btnPrimary.Click += (s, e) => ScrollToSection(destinationsSection);
 
             Button btnSecondary = new Button
             {
@@ -425,36 +458,19 @@ namespace AeroEase
             btnSecondary.FlatAppearance.BorderColor = Color.FromArgb(148, 163, 184);
             btnSecondary.FlatAppearance.BorderSize = 1;
             MakeRounded(btnSecondary, 8);
-            btnSecondary.Click += (s, e) =>
-            {
-                if (servicesSection != null)
-                    mainScrollPanel.ScrollControlIntoView(servicesSection);
-            };
+            btnSecondary.Click += (s, e) => ScrollToSection(servicesSection);
 
-            Label lblHighlights = new Label
-            {
-                Text = "✓  Schedule      ✓  Digital Tickets      ✓  Destination",
-                Font = new Font("Segoe UI", 9F, FontStyle.Bold),
-                ForeColor = Color.FromArgb(241, 245, 249),
-                AutoSize = true,
-                Location = new Point(90, 400),
-                BackColor = Color.Transparent
-            };
+            Label lblHighlights = MakeLabel("✓  Schedule      ✓  Digital Tickets      ✓  Destination", 9F, FontStyle.Bold, Color.FromArgb(241, 245, 249), new Point(90, 400));
 
-            hero.Controls.AddRange(new Control[]
-            {
-                eyebrow, headline, subcopy,
-                btnPrimary, btnSecondary, lblHighlights
-            });
+            hero.Controls.AddRange(new Control[] { eyebrow, headline, subcopy, btnPrimary, btnSecondary, lblHighlights });
             return hero;
         }
 
         private Image LoadImageFile(string relativePath)
         {
-            if (string.IsNullOrWhiteSpace(relativePath))
-                return null;
+            if (string.IsNullOrWhiteSpace(relativePath)) return null;
 
-            string[] candidates = new[]
+            string[] candidates =
             {
                 Path.Combine(AppDomain.CurrentDomain.BaseDirectory, relativePath),
                 Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, @"..\..\..", relativePath))
@@ -467,24 +483,17 @@ namespace AeroEase
                     try
                     {
                         using (Image temp = Image.FromFile(candidate))
-                        {
                             return new Bitmap(temp);
-                        }
                     }
-                    catch
-                    {
-                        return null;
-                    }
+                    catch { return null; }
                 }
             }
-
             return null;
         }
 
         private Panel CreateDestinationsSection(int width)
         {
             int sideMargin = 90;
-
             Panel section = new Panel
             {
                 Width = width,
@@ -493,51 +502,17 @@ namespace AeroEase
                 BackColor = BgLight
             };
 
-            Label eyebrow = new Label
-            {
-                Text = "EXPLORE SOMEWHERE NEW",
-                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
-                ForeColor = AccentGold,
-                AutoSize = true,
-                Location = new Point(sideMargin, 34)
-            };
-
-            Label title = new Label
-            {
-                Text = "Popular destinations",
-                Font = new Font("Segoe UI", 22F, FontStyle.Bold),
-                ForeColor = TextDark,
-                AutoSize = true,
-                Location = new Point(sideMargin - 2, 56)
-            };
+            Label eyebrow = MakeLabel("EXPLORE SOMEWHERE NEW", 8.5F, FontStyle.Bold, AccentGold, new Point(sideMargin, 34), BgLight);
+            Label title = MakeLabel("Popular destinations", 22F, FontStyle.Bold, TextDark, new Point(sideMargin - 2, 56), BgLight);
 
             var famousPlaces = FamousPlace.GetPlaces();
-
-            TableLayoutPanel grid = new TableLayoutPanel
-            {
-                ColumnCount = 4,
-                RowCount = 3,
-                Location = new Point(sideMargin, 106),
-                Size = new Size(Math.Max(640, width - (sideMargin * 2)), 785),
-                BackColor = Color.Transparent
-            };
-
-            for (int col = 0; col < 4; col++)
-            {
-                grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25F));
-            }
-            for (int row = 0; row < 3; row++)
-            {
-                grid.RowStyles.Add(new RowStyle(SizeType.Percent, 33.33F));
-            }
+            TableLayoutPanel grid = MakeGrid(4, 3, new Point(sideMargin, 106), new Size(Math.Max(640, width - (sideMargin * 2)), 785), 25F, 33.33F);
 
             for (int i = 0; i < famousPlaces.Count; i++)
             {
                 FamousPlaceItem place = famousPlaces[i];
-                Image destImage = LoadImageFile(place.ImagePath);
-                Panel card = CreateDestinationCard(place.Name, place.Tagline, destImage, place.GradientTop, place.GradientBottom);
-                int row = i / 4;
-                int col = i % 4;
+                Panel card = CreateDestinationCard(place.Name, place.Tagline, LoadImageFile(place.ImagePath), place.GradientTop, place.GradientBottom);
+                int row = i / 4, col = i % 4;
                 card.Margin = new Padding(col == 0 ? 0 : 8, row == 0 ? 0 : 8, col == 3 ? 0 : 8, row == 2 ? 0 : 8);
                 grid.Controls.Add(card, col, row);
             }
@@ -550,24 +525,16 @@ namespace AeroEase
         private Panel CreateDestinationCard(string placeName, string tagline, Image destImage, Color gTop, Color gBot)
         {
             Color borderCurrent = BorderLight;
-
-            Panel card = new Panel
-            {
-                Dock = DockStyle.Fill,
-                BackColor = SurfaceWhite,
-                Cursor = Cursors.Hand
-            };
+            Panel card = new Panel { Dock = DockStyle.Fill, BackColor = SurfaceWhite, Cursor = Cursors.Hand };
+            SetDoubleBuffered(card);
             MakeRounded(card, 14);
 
             card.Paint += (s, e) =>
             {
                 if (destImage == null)
                 {
-                    using (LinearGradientBrush bg = new LinearGradientBrush(
-                        card.ClientRectangle, gTop, gBot, LinearGradientMode.Vertical))
-                    {
+                    using (LinearGradientBrush bg = new LinearGradientBrush(card.ClientRectangle, gTop, gBot, LinearGradientMode.Vertical))
                         e.Graphics.FillRectangle(bg, card.ClientRectangle);
-                    }
                 }
 
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
@@ -587,6 +554,7 @@ namespace AeroEase
                 BackColor = SurfaceWhite,
                 Padding = new Padding(14, 8, 14, 8)
             };
+            SetDoubleBuffered(footer);
 
             Label lblCity = new Label
             {
@@ -623,22 +591,10 @@ namespace AeroEase
             EventHandler onClick = (s, e) =>
             {
                 using (FamousPlace famousForm = new FamousPlace(placeName, this))
-                {
                     famousForm.ShowDialog(this);
-                }
             };
-
-            EventHandler onEnter = (s, e) =>
-            {
-                borderCurrent = AccentGold;
-                card.Invalidate();
-            };
-
-            EventHandler onLeave = (s, e) =>
-            {
-                borderCurrent = BorderLight;
-                card.Invalidate();
-            };
+            EventHandler onEnter = (s, e) => { borderCurrent = AccentGold; card.Invalidate(); };
+            EventHandler onLeave = (s, e) => { borderCurrent = BorderLight; card.Invalidate(); };
 
             footer.Controls.AddRange(new Control[] { lblCity, lblSub });
             card.Controls.Add(footer);
@@ -646,22 +602,15 @@ namespace AeroEase
             PictureBox pic = null;
             if (destImage != null)
             {
-                pic = new PictureBox
-                {
-                    Dock = DockStyle.Fill,
-                    BackColor = SurfaceWhite,
-                    Cursor = Cursors.Hand
-                };
-                PictureBox coverPic = pic;
-                coverPic.Paint += (s, e) =>
+                pic = new PictureBox { Dock = DockStyle.Fill, BackColor = SurfaceWhite, Cursor = Cursors.Hand };
+                SetDoubleBuffered(pic);
+                pic.Paint += (s, e) =>
                 {
                     e.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
                     e.Graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                    Rectangle target = coverPic.ClientRectangle;
-                    e.Graphics.SetClip(target);
-                    e.Graphics.DrawImage(destImage, GetCoverRectangle(destImage.Size, target));
+                    e.Graphics.DrawImage(destImage, GetCoverRectangle(destImage.Size, pic.ClientRectangle));
                 };
-                coverPic.Resize += (s, e) => coverPic.Invalidate();
+                pic.Resize += (s, e) => pic.Invalidate();
                 card.Controls.Add(pic);
                 pic.BringToFront();
             }
@@ -672,7 +621,6 @@ namespace AeroEase
                 ctrl.MouseEnter += onEnter;
                 ctrl.MouseLeave += onLeave;
             }
-
             if (pic != null)
             {
                 pic.Click += onClick;
@@ -686,7 +634,6 @@ namespace AeroEase
         private Panel CreateServicesSection(int width)
         {
             int sideMargin = 90;
-
             Panel section = new Panel
             {
                 Width = width,
@@ -695,47 +642,11 @@ namespace AeroEase
                 BackColor = SurfaceWhite
             };
 
-            Label eyebrow = new Label
-            {
-                Text = "AEROEASE SERVICES",
-                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
-                ForeColor = AccentGold,
-                AutoSize = true,
-                Location = new Point(sideMargin, 34)
-            };
+            Label eyebrow = MakeLabel("AEROEASE SERVICES", 8.5F, FontStyle.Bold, AccentGold, new Point(sideMargin, 34), SurfaceWhite);
+            Label title = MakeLabel("Travel made simpler", 22F, FontStyle.Bold, TextDark, new Point(sideMargin - 2, 56), SurfaceWhite);
+            Label subtitle = MakeLabel("Everything you need from flight discovery to trip planning in one place.", 9.5F, FontStyle.Regular, TextMuted, new Point(sideMargin, 94), SurfaceWhite);
 
-            Label title = new Label
-            {
-                Text = "Travel made simpler",
-                Font = new Font("Segoe UI", 22F, FontStyle.Bold),
-                ForeColor = TextDark,
-                AutoSize = true,
-                Location = new Point(sideMargin - 2, 56)
-            };
-
-            Label subtitle = new Label
-            {
-                Text = "Everything you need from flight discovery to trip planning in one place.",
-                Font = new Font("Segoe UI", 9.5F, FontStyle.Regular),
-                ForeColor = TextMuted,
-                AutoSize = true,
-                Location = new Point(sideMargin, 94)
-            };
-
-            TableLayoutPanel grid = new TableLayoutPanel
-            {
-                ColumnCount = 4,
-                RowCount = 1,
-                Location = new Point(sideMargin, 134),
-                Size = new Size(Math.Max(640, width - (sideMargin * 2)), 152),
-                BackColor = Color.Transparent
-            };
-
-            for (int i = 0; i < 4; i++)
-            {
-                grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25F));
-            }
-            grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            TableLayoutPanel grid = MakeGrid(4, 1, new Point(sideMargin, 134), new Size(Math.Max(640, width - (sideMargin * 2)), 152), 25F, 100F);
 
             var services = new[]
             {
@@ -761,7 +672,6 @@ namespace AeroEase
         private Panel CreateServiceCard(string icon, string name, string description)
         {
             Color borderCurrent = BorderLight;
-
             Panel card = new Panel
             {
                 Dock = DockStyle.Fill,
@@ -769,6 +679,7 @@ namespace AeroEase
                 Padding = new Padding(14),
                 Cursor = Cursors.Hand
             };
+            SetDoubleBuffered(card);
             MakeRounded(card, 12);
 
             card.Paint += (s, e) =>
@@ -817,22 +728,9 @@ namespace AeroEase
                 Location = new Point(14, 60)
             };
 
-            EventHandler onClick = (s, e) =>
-                MessageBox.Show($"{name}: {description}", "AeroEase Services");
-
-            EventHandler onEnter = (s, e) =>
-            {
-                borderCurrent = AccentGold;
-                card.BackColor = SurfaceWhite;
-                card.Invalidate();
-            };
-
-            EventHandler onLeave = (s, e) =>
-            {
-                borderCurrent = BorderLight;
-                card.BackColor = Color.FromArgb(250, 252, 255);
-                card.Invalidate();
-            };
+            EventHandler onClick = (s, e) => MessageBox.Show($"{name}: {description}", "AeroEase Services");
+            EventHandler onEnter = (s, e) => { borderCurrent = AccentGold; card.BackColor = SurfaceWhite; card.Invalidate(); };
+            EventHandler onLeave = (s, e) => { borderCurrent = BorderLight; card.BackColor = Color.FromArgb(250, 252, 255); card.Invalidate(); };
 
             foreach (Control ctrl in new Control[] { card, lblIcon, lblTitle, lblDesc })
             {
@@ -848,56 +746,13 @@ namespace AeroEase
         private Panel CreatePerksSection(int width)
         {
             int sideMargin = 90;
+            Panel section = new Panel { Width = width, Height = 350, Margin = Padding.Empty, BackColor = BgLight };
 
-            Panel section = new Panel
-            {
-                Width = width,
-                Height = 350,
-                Margin = Padding.Empty,
-                BackColor = BgLight
-            };
+            Label eyebrow = MakeLabel("INCLUDED WITH EVERY BOOKING", 8.5F, FontStyle.Bold, AccentGold, new Point(sideMargin, 34), BgLight);
+            Label title = MakeLabel("Perks you get, free", 22F, FontStyle.Bold, TextDark, new Point(sideMargin - 2, 56), BgLight);
+            Label subtitle = MakeLabel("More value on every trip, with no hidden extras.", 9.5F, FontStyle.Regular, TextMuted, new Point(sideMargin, 98), BgLight);
 
-            Label eyebrow = new Label
-            {
-                Text = "INCLUDED WITH EVERY BOOKING",
-                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
-                ForeColor = AccentGold,
-                AutoSize = true,
-                Location = new Point(sideMargin, 34)
-            };
-
-            Label title = new Label
-            {
-                Text = "Perks you get, free",
-                Font = new Font("Segoe UI", 22F, FontStyle.Bold),
-                ForeColor = TextDark,
-                AutoSize = true,
-                Location = new Point(sideMargin - 2, 56)
-            };
-
-            Label subtitle = new Label
-            {
-                Text = "More value on every trip, with no hidden extras.",
-                Font = new Font("Segoe UI", 9.5F, FontStyle.Regular),
-                ForeColor = TextMuted,
-                AutoSize = true,
-                Location = new Point(sideMargin, 98)
-            };
-
-            TableLayoutPanel grid = new TableLayoutPanel
-            {
-                ColumnCount = 4,
-                RowCount = 1,
-                Location = new Point(sideMargin, 138),
-                Size = new Size(Math.Max(640, width - (sideMargin * 2)), 176),
-                BackColor = Color.Transparent
-            };
-
-            for (int i = 0; i < 4; i++)
-            {
-                grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25F));
-            }
-            grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            TableLayoutPanel grid = MakeGrid(4, 1, new Point(sideMargin, 138), new Size(Math.Max(640, width - (sideMargin * 2)), 176), 25F, 100F);
 
             var perks = new[]
             {
@@ -924,56 +779,13 @@ namespace AeroEase
         {
             int sideMargin = 90;
             Color softText = Color.FromArgb(186, 200, 224);
+            Panel section = new Panel { Width = width, Height = 370, Margin = Padding.Empty, BackColor = NavyDark };
 
-            Panel section = new Panel
-            {
-                Width = width,
-                Height = 370,
-                Margin = Padding.Empty,
-                BackColor = NavyDark
-            };
+            Label eyebrow = MakeLabel("REMINDER FOR ALL PASSENGERS", 8.5F, FontStyle.Bold, Color.FromArgb(250, 204, 21), new Point(sideMargin, 34), NavyDark);
+            Label title = MakeLabel("Before you fly", 22F, FontStyle.Bold, Color.White, new Point(sideMargin - 2, 56), NavyDark);
+            Label subtitle = MakeLabel("A few quick reminders for everyone who wants to fly with us.", 9.5F, FontStyle.Regular, softText, new Point(sideMargin, 98), NavyDark);
 
-            Label eyebrow = new Label
-            {
-                Text = "REMINDER FOR ALL PASSENGERS",
-                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
-                ForeColor = Color.FromArgb(250, 204, 21),
-                AutoSize = true,
-                Location = new Point(sideMargin, 34)
-            };
-
-            Label title = new Label
-            {
-                Text = "Before you fly",
-                Font = new Font("Segoe UI", 22F, FontStyle.Bold),
-                ForeColor = Color.White,
-                AutoSize = true,
-                Location = new Point(sideMargin - 2, 56)
-            };
-
-            Label subtitle = new Label
-            {
-                Text = "A few quick reminders for everyone who wants to fly with us.",
-                Font = new Font("Segoe UI", 9.5F, FontStyle.Regular),
-                ForeColor = softText,
-                AutoSize = true,
-                Location = new Point(sideMargin, 98)
-            };
-
-            TableLayoutPanel grid = new TableLayoutPanel
-            {
-                ColumnCount = 3,
-                RowCount = 1,
-                Location = new Point(sideMargin, 138),
-                Size = new Size(Math.Max(640, width - (sideMargin * 2)), 190),
-                BackColor = Color.Transparent
-            };
-
-            for (int i = 0; i < 3; i++)
-            {
-                grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33F));
-            }
-            grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            TableLayoutPanel grid = MakeGrid(3, 1, new Point(sideMargin, 138), new Size(Math.Max(640, width - (sideMargin * 2)), 190), 33.33F, 100F);
 
             var tips = new[]
             {
@@ -999,42 +811,16 @@ namespace AeroEase
         {
             int sideMargin = 90;
             Color softText = Color.FromArgb(186, 200, 224);
-
-            Panel section = new Panel
-            {
-                Width = width,
-                Height = 240,
-                Margin = Padding.Empty,
-                BackColor = NavyDark
-            };
+            Panel section = new Panel { Width = width, Height = 240, Margin = Padding.Empty, BackColor = NavyDark };
 
             section.Paint += (s, e) =>
             {
                 using (Pen divider = new Pen(Color.FromArgb(48, 78, 134), 1F))
-                {
                     e.Graphics.DrawLine(divider, sideMargin, 0, Math.Max(sideMargin, section.Width - sideMargin), 0);
-                }
             };
 
-            Label cta = new Label
-            {
-                Text = "Ready for your next trip?",
-                Font = new Font("Segoe UI", 20F, FontStyle.Bold),
-                ForeColor = Color.White,
-                BackColor = Color.Transparent,
-                AutoSize = true,
-                Location = new Point(0, 44)
-            };
-
-            Label ctaSub = new Label
-            {
-                Text = "Sign in to search flights, choose your seat and get your ticket.",
-                Font = new Font("Segoe UI", 10F, FontStyle.Regular),
-                ForeColor = softText,
-                BackColor = Color.Transparent,
-                AutoSize = true,
-                Location = new Point(0, 92)
-            };
+            Label cta = MakeLabel("Ready for your next trip?", 20F, FontStyle.Bold, Color.White, new Point(0, 44));
+            Label ctaSub = MakeLabel("Sign in to search flights, choose your seat and get your ticket.", 10F, FontStyle.Regular, softText, new Point(0, 92));
 
             Button btnBook = new Button
             {
@@ -1049,20 +835,12 @@ namespace AeroEase
             };
             btnBook.FlatAppearance.BorderSize = 0;
             MakeRounded(btnBook, 10);
-            btnBook.Click += (s, e) =>
-            {
-                Login loginForm = new Login();
-                loginForm.FormClosed += (sender2, args) => Close();
-                loginForm.Show();
-                Hide();
-            };
+            btnBook.Click += (s, e) => NavigateToForm(new Login());
 
             void CenterContent()
             {
                 foreach (Control c in new Control[] { cta, ctaSub, btnBook })
-                {
                     c.Left = Math.Max(0, (section.Width - c.Width) / 2);
-                }
                 section.Invalidate();
             }
 
@@ -1074,20 +852,12 @@ namespace AeroEase
 
         private Panel CreateFooterSection(int width)
         {
-            Panel footer = new Panel
-            {
-                Width = width,
-                Height = 86,
-                Margin = Padding.Empty,
-                BackColor = Color.FromArgb(7, 20, 46)
-            };
+            Panel footer = new Panel { Width = width, Height = 86, Margin = Padding.Empty, BackColor = Color.FromArgb(7, 20, 46) };
 
             footer.Paint += (s, e) =>
             {
                 using (Pen divider = new Pen(Color.FromArgb(34, 58, 104), 1F))
-                {
                     e.Graphics.DrawLine(divider, 0, 0, footer.Width, 0);
-                }
             };
 
             Label lblCenter = new Label
@@ -1114,7 +884,6 @@ namespace AeroEase
             {
                 int totalHeight = lblCenter.Height + 4 + lblTagline.Height;
                 int top = Math.Max(0, (footer.Height - totalHeight) / 2);
-
                 lblCenter.Location = new Point(Math.Max(0, (footer.Width - lblCenter.Width) / 2), top);
                 lblTagline.Location = new Point(Math.Max(0, (footer.Width - lblTagline.Width) / 2), top + lblCenter.Height + 4);
                 footer.Invalidate();
@@ -1136,14 +905,8 @@ namespace AeroEase
             Color glyphColor = dark ? NavyDark : AccentGold;
             Color borderCurrent = border;
 
-            Panel card = new Panel
-            {
-                Dock = DockStyle.Fill,
-                BackColor = dark ? NavyDark : BgLight,
-                Cursor = Cursors.Default
-            };
-            typeof(Panel).GetProperty("DoubleBuffered", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
-                ?.SetValue(card, true, null);
+            Panel card = new Panel { Dock = DockStyle.Fill, BackColor = dark ? NavyDark : BgLight, Cursor = Cursors.Default };
+            SetDoubleBuffered(card);
 
             Label lblTitle = new Label
             {
@@ -1195,20 +958,12 @@ namespace AeroEase
                 Rectangle tile = new Rectangle(20, 20, 44, 44);
                 using (GraphicsPath tilePath = RoundedPath(tile, 11))
                 using (SolidBrush tileBrush = new SolidBrush(tileColor))
-                {
                     e.Graphics.FillPath(tileBrush, tilePath);
-                }
 
                 using (Font glyphFont = new Font("Segoe UI Symbol", 15F, FontStyle.Bold))
                 using (SolidBrush glyphBrush = new SolidBrush(glyphColor))
-                using (StringFormat center = new StringFormat
-                {
-                    Alignment = StringAlignment.Center,
-                    LineAlignment = StringAlignment.Center
-                })
-                {
+                using (StringFormat center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
                     e.Graphics.DrawString(glyph, glyphFont, glyphBrush, new RectangleF(tile.X, tile.Y + 1, tile.Width, tile.Height), center);
-                }
 
                 if (!string.IsNullOrEmpty(tag))
                 {
@@ -1217,11 +972,7 @@ namespace AeroEase
                     using (SolidBrush pillBrush = new SolidBrush(AccentGold))
                     using (Font pillFont = new Font("Segoe UI", 8F, FontStyle.Bold))
                     using (SolidBrush pillText = new SolidBrush(Color.White))
-                    using (StringFormat center = new StringFormat
-                    {
-                        Alignment = StringAlignment.Center,
-                        LineAlignment = StringAlignment.Center
-                    })
+                    using (StringFormat center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
                     {
                         e.Graphics.FillPath(pillBrush, pillPath);
                         e.Graphics.DrawString(tag, pillFont, pillText, pill, center);
@@ -1229,16 +980,10 @@ namespace AeroEase
                 }
             };
 
-            EventHandler onEnter = (s, e) =>
-            {
-                borderCurrent = AccentGold;
-                card.Invalidate();
-            };
-
+            EventHandler onEnter = (s, e) => { borderCurrent = AccentGold; card.Invalidate(); };
             EventHandler onLeave = (s, e) =>
             {
-                if (card.ClientRectangle.Contains(card.PointToClient(Cursor.Position)))
-                    return;
+                if (card.ClientRectangle.Contains(card.PointToClient(Cursor.Position))) return;
                 borderCurrent = border;
                 card.Invalidate();
             };
