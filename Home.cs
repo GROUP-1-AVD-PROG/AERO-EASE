@@ -28,6 +28,19 @@ namespace AeroEase
         private double currentScrollY;
         private bool programmaticScroll;
 
+        private sealed class ButtonRevealState
+        {
+            public Color BaseColor;
+            public Color RevealColor;
+            public Color GlowColor;
+            public double HoverT;
+            public double HoverGoal;
+            public double RevealT;
+            public bool Revealing;
+            public Action OnComplete;
+            public Timer Ticker;
+        }
+
         public Home() : this(null) { }
 
         public Home(string loggedInUser)
@@ -83,8 +96,7 @@ namespace AeroEase
                 }
 
                 int maxScroll = Math.Max(0, contentStack.Height - mainScrollPanel.ClientSize.Height);
-                if (targetScrollY < 0) targetScrollY = 0;
-                if (targetScrollY > maxScroll) targetScrollY = maxScroll;
+                targetScrollY = Math.Max(0, Math.Min(targetScrollY, maxScroll));
 
                 double diff = targetScrollY - currentScrollY;
                 if (Math.Abs(diff) < 0.8)
@@ -121,10 +133,8 @@ namespace AeroEase
             if (!scrollTimer.Enabled)
                 currentScrollY = -mainScrollPanel.AutoScrollPosition.Y;
 
-            double deltaSteps = e.Delta / 120.0;
-            targetScrollY -= deltaSteps * SystemInformation.MouseWheelScrollLines * 28.0;
-            if (targetScrollY < 0) targetScrollY = 0;
-            if (targetScrollY > maxScroll) targetScrollY = maxScroll;
+            targetScrollY -= (e.Delta / 120.0) * SystemInformation.MouseWheelScrollLines * 28.0;
+            targetScrollY = Math.Max(0, Math.Min(targetScrollY, maxScroll));
 
             if (!scrollTimer.Enabled)
                 scrollTimer.Start();
@@ -146,12 +156,7 @@ namespace AeroEase
             Panel navBar = CreateNavBar();
             Controls.Add(navBar);
 
-            mainScrollPanel = new Panel
-            {
-                Dock = DockStyle.Fill,
-                AutoScroll = true,
-                BackColor = BgLight
-            };
+            mainScrollPanel = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = BgLight };
             SetDoubleBuffered(mainScrollPanel);
             mainScrollPanel.Scroll += (s, e) =>
             {
@@ -238,6 +243,179 @@ namespace AeroEase
                 scrollTimer.Start();
         }
 
+        private static double EaseOutBack(double t)
+        {
+            t = Math.Max(0.0, Math.Min(1.0, t));
+            const double c1 = 1.70158;
+            const double c3 = c1 + 1.0;
+            return 1.0 + c3 * Math.Pow(t - 1.0, 3.0) + c1 * Math.Pow(t - 1.0, 2.0);
+        }
+
+        private static double EaseOutCubic(double t)
+        {
+            t = Math.Max(0.0, Math.Min(1.0, t));
+            return 1.0 - Math.Pow(1.0 - t, 3.0);
+        }
+
+        private void StartButtonTicker(Button btn, ButtonRevealState state)
+        {
+            if (state.Ticker != null) return;
+
+            state.Ticker = new Timer { Interval = 15 };
+            state.Ticker.Tick += (s, e) =>
+            {
+                bool running = false;
+
+                double hDiff = state.HoverGoal - state.HoverT;
+                if (Math.Abs(hDiff) > 0.015)
+                {
+                    state.HoverT += hDiff * 0.25;
+                    running = true;
+                }
+                else
+                {
+                    state.HoverT = state.HoverGoal;
+                }
+
+                if (state.Revealing)
+                {
+                    state.RevealT = Math.Min(1.0, state.RevealT + 0.085);
+                    running = true;
+                    if (state.RevealT >= 1.0)
+                    {
+                        state.Revealing = false;
+                        state.RevealT = 0.0;
+                        Action act = state.OnComplete;
+                        state.OnComplete = null;
+                        btn.Invalidate();
+                        act?.Invoke();
+                        return;
+                    }
+                }
+
+                btn.Invalidate();
+
+                if (!running)
+                {
+                    state.Ticker.Stop();
+                    state.Ticker.Dispose();
+                    state.Ticker = null;
+                }
+            };
+            state.Ticker.Start();
+        }
+
+        private Button MakePopRevealButton(string text, Font font, Color foreColor, Color baseColor, Color revealColor, Color glowColor, Size size, Point loc, int radius, Action onClick)
+        {
+            Button btn = new Button
+            {
+                Text = text,
+                Font = font,
+                ForeColor = foreColor,
+                BackColor = baseColor,
+                FlatStyle = FlatStyle.Flat,
+                Size = size,
+                Location = loc,
+                Cursor = Cursors.Hand
+            };
+            SetDoubleBuffered(btn);
+            btn.FlatAppearance.BorderSize = 0;
+            btn.FlatAppearance.MouseOverBackColor = baseColor;
+            btn.FlatAppearance.MouseDownBackColor = baseColor;
+            MakeRounded(btn, radius);
+
+            ButtonRevealState state = new ButtonRevealState
+            {
+                BaseColor = baseColor,
+                RevealColor = revealColor,
+                GlowColor = glowColor,
+                HoverT = 0.0,
+                HoverGoal = 0.0,
+                RevealT = 0.0,
+                Revealing = false,
+                OnComplete = onClick
+            };
+            btn.Tag = state;
+
+            btn.MouseEnter += (s, e) =>
+            {
+                state.HoverGoal = 1.0;
+                StartButtonTicker(btn, state);
+            };
+
+            btn.MouseLeave += (s, e) =>
+            {
+                state.HoverGoal = 0.0;
+                StartButtonTicker(btn, state);
+            };
+
+            btn.Click += (s, e) =>
+            {
+                state.HoverGoal = 1.0;
+                state.Revealing = true;
+                state.RevealT = 0.04;
+                state.OnComplete = onClick;
+                StartButtonTicker(btn, state);
+            };
+
+            btn.Paint += (s, e) =>
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                e.Graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+
+                Rectangle rect = btn.ClientRectangle;
+                using (SolidBrush baseBrush = new SolidBrush(state.BaseColor))
+                    e.Graphics.FillRectangle(baseBrush, rect);
+
+                double hEase = EaseOutCubic(state.HoverT);
+                if (hEase > 0.01)
+                {
+                    int w = (int)Math.Ceiling(rect.Width * (0.35 + 0.65 * hEase));
+                    int h = (int)Math.Ceiling(rect.Height * (0.35 + 0.65 * hEase));
+                    int x = rect.X + (rect.Width - w) / 2;
+                    int y = rect.Y + (rect.Height - h) / 2;
+                    int alpha = Math.Min(255, (int)(225 * hEase));
+
+                    using (SolidBrush revBrush = new SolidBrush(Color.FromArgb(alpha, state.RevealColor)))
+                    using (GraphicsPath revPath = RoundedPath(new Rectangle(x, y, w, h), Math.Max(4, radius)))
+                        e.Graphics.FillPath(revBrush, revPath);
+                }
+
+                if (state.Revealing && state.RevealT > 0.0)
+                {
+                    double pop = EaseOutBack(state.RevealT);
+                    double fade = 1.0 - EaseOutCubic(state.RevealT);
+
+                    float scale = 0.72f + 0.42f * (float)Math.Max(0.0, pop);
+                    float boxW = rect.Width * scale;
+                    float boxH = rect.Height * scale;
+                    float boxX = rect.X + (rect.Width - boxW) / 2f;
+                    float boxY = rect.Y + (rect.Height - boxH) / 2f;
+
+                    int glowAlpha = Math.Max(0, Math.Min(210, (int)(210 * fade)));
+                    if (glowAlpha > 0)
+                    {
+                        using (Pen glowPen = new Pen(Color.FromArgb(glowAlpha, state.GlowColor), 2.5F))
+                        using (GraphicsPath popPath = RoundedPath(new Rectangle(
+                            (int)Math.Round(boxX),
+                            (int)Math.Round(boxY),
+                            Math.Max(8, (int)Math.Round(boxW)),
+                            Math.Max(8, (int)Math.Round(boxH))
+                        ), Math.Max(5, radius)))
+                        {
+                            e.Graphics.DrawPath(glowPen, popPath);
+                        }
+                    }
+                }
+
+                using (SolidBrush txtBrush = new SolidBrush(btn.ForeColor))
+                using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                    e.Graphics.DrawString(btn.Text, btn.Font, txtBrush, new RectangleF(0, 0, rect.Width, rect.Height), sf);
+            };
+
+            return btn;
+        }
+
         private Label MakeLabel(string text, float size, FontStyle style, Color foreColor, Point loc, Color? backColor = null)
         {
             return new Label
@@ -308,35 +486,21 @@ namespace AeroEase
                 9F, FontStyle.Bold, AccentGold, Point.Empty, SurfaceWhite
             );
 
-            Button btnLogin = new Button
-            {
-                Text = "Login",
-                FlatStyle = FlatStyle.Flat,
-                ForeColor = TextDark,
-                BackColor = Color.FromArgb(241, 245, 249),
-                Font = new Font("Segoe UI", 9.5F, FontStyle.Bold),
-                Size = new Size(78, 38),
-                Cursor = Cursors.Hand
-            };
+            Button btnLogin = MakePopRevealButton(
+                "Login", new Font("Segoe UI", 9.5F, FontStyle.Bold), TextDark,
+                Color.FromArgb(241, 245, 249), Color.FromArgb(224, 232, 242), AccentGold,
+                new Size(78, 38), Point.Empty, 8,
+                () => NavigateToForm(new Login())
+            );
             btnLogin.FlatAppearance.BorderColor = BorderLight;
             btnLogin.FlatAppearance.BorderSize = 1;
-            MakeRounded(btnLogin, 8);
 
-            Button btnRegister = new Button
-            {
-                Text = "Register",
-                FlatStyle = FlatStyle.Flat,
-                ForeColor = SurfaceWhite,
-                BackColor = NavyDark,
-                Font = new Font("Segoe UI", 9.5F, FontStyle.Bold),
-                Size = new Size(94, 38),
-                Cursor = Cursors.Hand
-            };
-            btnRegister.FlatAppearance.BorderSize = 0;
-            MakeRounded(btnRegister, 8);
-
-            btnLogin.Click += (s, e) => NavigateToForm(new Login());
-            btnRegister.Click += (s, e) => NavigateToForm(new Register());
+            Button btnRegister = MakePopRevealButton(
+                "Register", new Font("Segoe UI", 9.5F, FontStyle.Bold), SurfaceWhite,
+                NavyDark, Color.FromArgb(30, 62, 122), Color.FromArgb(250, 204, 21),
+                new Size(94, 38), Point.Empty, 8,
+                () => NavigateToForm(new Register())
+            );
 
             lnkHome.Click += (s, e) => ScrollToSection(null);
             lnkDestinations.Click += (s, e) => ScrollToSection(destinationsSection);
@@ -429,36 +593,21 @@ namespace AeroEase
                 10.5F, FontStyle.Regular, Color.FromArgb(226, 232, 240), new Point(90, 260)
             );
 
-            Button btnPrimary = new Button
-            {
-                Text = "Explore Destinations  →",
-                Font = new Font("Segoe UI", 10F, FontStyle.Bold),
-                ForeColor = SurfaceWhite,
-                BackColor = AccentGold,
-                FlatStyle = FlatStyle.Flat,
-                Size = new Size(195, 44),
-                Location = new Point(90, 326),
-                Cursor = Cursors.Hand
-            };
-            btnPrimary.FlatAppearance.BorderSize = 0;
-            MakeRounded(btnPrimary, 8);
-            btnPrimary.Click += (s, e) => ScrollToSection(destinationsSection);
+            Button btnPrimary = MakePopRevealButton(
+                "Explore Destinations  →", new Font("Segoe UI", 10F, FontStyle.Bold), SurfaceWhite,
+                AccentGold, Color.FromArgb(240, 178, 56), Color.FromArgb(255, 230, 128),
+                new Size(195, 44), new Point(90, 326), 8,
+                () => ScrollToSection(destinationsSection)
+            );
 
-            Button btnSecondary = new Button
-            {
-                Text = "View Services",
-                Font = new Font("Segoe UI", 10F, FontStyle.Bold),
-                ForeColor = SurfaceWhite,
-                BackColor = Color.FromArgb(30, 41, 59),
-                FlatStyle = FlatStyle.Flat,
-                Size = new Size(138, 44),
-                Location = new Point(298, 326),
-                Cursor = Cursors.Hand
-            };
+            Button btnSecondary = MakePopRevealButton(
+                "View Services", new Font("Segoe UI", 10F, FontStyle.Bold), SurfaceWhite,
+                Color.FromArgb(30, 41, 59), Color.FromArgb(55, 75, 108), Color.FromArgb(250, 204, 21),
+                new Size(138, 44), new Point(298, 326), 8,
+                () => ScrollToSection(servicesSection)
+            );
             btnSecondary.FlatAppearance.BorderColor = Color.FromArgb(148, 163, 184);
             btnSecondary.FlatAppearance.BorderSize = 1;
-            MakeRounded(btnSecondary, 8);
-            btnSecondary.Click += (s, e) => ScrollToSection(servicesSection);
 
             Label lblHighlights = MakeLabel("✓  Schedule      ✓  Digital Tickets      ✓  Destination", 9F, FontStyle.Bold, Color.FromArgb(241, 245, 249), new Point(90, 400));
 
@@ -822,20 +971,12 @@ namespace AeroEase
             Label cta = MakeLabel("Ready for your next trip?", 20F, FontStyle.Bold, Color.White, new Point(0, 44));
             Label ctaSub = MakeLabel("Sign in to search flights, choose your seat and get your ticket.", 10F, FontStyle.Regular, softText, new Point(0, 92));
 
-            Button btnBook = new Button
-            {
-                Text = "Book Now  →",
-                Font = new Font("Segoe UI", 11F, FontStyle.Bold),
-                ForeColor = NavyDark,
-                BackColor = Color.FromArgb(250, 204, 21),
-                FlatStyle = FlatStyle.Flat,
-                Size = new Size(190, 52),
-                Location = new Point(0, 142),
-                Cursor = Cursors.Hand
-            };
-            btnBook.FlatAppearance.BorderSize = 0;
-            MakeRounded(btnBook, 10);
-            btnBook.Click += (s, e) => NavigateToForm(new Login());
+            Button btnBook = MakePopRevealButton(
+                "Book Now  →", new Font("Segoe UI", 11F, FontStyle.Bold), NavyDark,
+                Color.FromArgb(250, 204, 21), Color.FromArgb(255, 224, 92), Color.White,
+                new Size(190, 52), new Point(0, 142), 10,
+                () => NavigateToForm(new Login())
+            );
 
             void CenterContent()
             {
@@ -1015,17 +1156,8 @@ namespace AeroEase
             void ApplyRegion()
             {
                 if (ctrl.Width <= 0 || ctrl.Height <= 0) return;
-                using (GraphicsPath path = new GraphicsPath())
-                {
-                    int d = radius * 2;
-                    Rectangle r = new Rectangle(0, 0, ctrl.Width, ctrl.Height);
-                    path.AddArc(r.X, r.Y, d, d, 180, 90);
-                    path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-                    path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-                    path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-                    path.CloseFigure();
+                using (GraphicsPath path = RoundedPath(new Rectangle(0, 0, ctrl.Width, ctrl.Height), radius))
                     ctrl.Region = new Region(path);
-                }
             }
 
             ctrl.SizeChanged += (s, e) => ApplyRegion();
