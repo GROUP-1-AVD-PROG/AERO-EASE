@@ -14,7 +14,3 @@ Open `AeroEase.sln`, choose **Debug | x64**, build solution. Run:
 
 `bin\Debug\AeroEase.exe`
 
-## Demo login
-
-- Email: `juan@aeroease.ph`
-- Password: `AeroEase123`
